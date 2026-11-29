@@ -9,8 +9,7 @@ permissions:
   contents: write
 
 env:
-  # Change to "104.x.x/glass" if your git repo root is GlassModLoader/ instead of glass/
-  PROJECT_DIR: '.'
+  PROJECT_DIR: '104.x.x/glass'
 
 jobs:
   release:
