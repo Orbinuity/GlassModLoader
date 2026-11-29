@@ -1,0 +1,136 @@
+package net.minecraft.server.packs.repository;
+
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.util.Util;
+import net.minecraft.world.flag.FeatureFlagSet;
+import nl.orbinuity.glass.GlassBootstrap;
+import org.jspecify.annotations.Nullable;
+
+public class PackRepository {
+    private final Set<RepositorySource> sources;
+    private Map<String, Pack> available = ImmutableMap.of();
+    private List<Pack> selected = ImmutableList.of();
+
+    public PackRepository(final RepositorySource... sources) {
+        this.sources = ImmutableSet.copyOf(sources);
+    }
+
+    public static String displayPackList(final Collection<Pack> packs) {
+        return (String)packs.stream().map((pack) -> {
+            String var10000 = pack.getId();
+            return var10000 + (pack.getCompatibility().isCompatible() ? "" : " (incompatible)");
+        }).collect(Collectors.joining(", "));
+    }
+
+    public void reload() {
+        List<String> currentlySelectedNames = (List)this.selected.stream().map(Pack::getId).collect(ImmutableList.toImmutableList());
+        this.available = this.discoverAvailable();
+        this.selected = this.rebuildSelected(currentlySelectedNames);
+    }
+
+    private Map<String, Pack> discoverAvailable() {
+        Map<String, Pack> discovered = Maps.newTreeMap();
+
+        for(RepositorySource source : this.sources) {
+            source.loadPacks((pack) -> discovered.put(pack.getId(), pack));
+        }
+
+        return ImmutableMap.copyOf(discovered);
+    }
+
+    public boolean isAbleToClearAnyPack() {
+        List<Pack> newSelected = this.rebuildSelected(List.of());
+        return !this.selected.equals(newSelected);
+    }
+
+    public void setSelected(final Collection<String> packs) {
+        this.selected = this.rebuildSelected(packs);
+    }
+
+    public boolean addPack(final String packId) {
+        Pack pack = (Pack)this.available.get(packId);
+        if (pack != null && !this.selected.contains(pack)) {
+            List<Pack> selectedCopy = Lists.newArrayList(this.selected);
+            selectedCopy.add(pack);
+            this.selected = selectedCopy;
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    public boolean removePack(final String packId) {
+        Pack pack = (Pack)this.available.get(packId);
+        if (pack != null && this.selected.contains(pack)) {
+            List<Pack> selectedCopy = Lists.newArrayList(this.selected);
+            selectedCopy.remove(pack);
+            this.selected = selectedCopy;
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    private List<Pack> rebuildSelected(final Collection<String> selectedIds) {
+        List<Pack> selectedAndPresent = this.getAvailablePacks(selectedIds).collect(Util.toMutableList());
+
+        for (Pack pack : this.available.values()) {
+            if (pack.isRequired() && !selectedAndPresent.contains(pack)) {
+                pack.getDefaultPosition().insert(selectedAndPresent, pack, Pack::selectionConfig, false);
+            }
+        }
+
+        return GlassBootstrap.reorderSelectedPacks(selectedAndPresent);
+    }
+
+    private Stream<Pack> getAvailablePacks(final Collection<String> ids) {
+        Stream var10000 = ids.stream();
+        Map var10001 = this.available;
+        Objects.requireNonNull(var10001);
+        return var10000.map(var10001::get).filter(Objects::nonNull);
+    }
+
+    public Collection<String> getAvailableIds() {
+        return this.available.keySet();
+    }
+
+    public Collection<Pack> getAvailablePacks() {
+        return this.available.values();
+    }
+
+    public Collection<String> getSelectedIds() {
+        return (Collection)this.selected.stream().map(Pack::getId).collect(ImmutableSet.toImmutableSet());
+    }
+
+    public FeatureFlagSet getRequestedFeatureFlags() {
+        return (FeatureFlagSet)this.getSelectedPacks().stream().map(Pack::getRequestedFeatures).reduce(FeatureFlagSet::join).orElse(FeatureFlagSet.of());
+    }
+
+    public Collection<Pack> getSelectedPacks() {
+        return this.selected;
+    }
+
+    public @Nullable Pack getPack(final String id) {
+        return (Pack)this.available.get(id);
+    }
+
+    public boolean isAvailable(final String id) {
+        return this.available.containsKey(id);
+    }
+
+    public List<PackResources> openAllSelected() {
+        return (List)this.selected.stream().flatMap(Pack::open).collect(ImmutableList.toImmutableList());
+    }
+}
