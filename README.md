@@ -9,9 +9,9 @@ Modern Minecraft mod loader
 
 ## Versions
 
-Minecraft Version | Glass Code | Latest Version
----|---|---
-26.3 | 104 | [104.0.0](https://github.com/Orbinuity/GlassModLoader/tree/104.0.0) 
+Minecraft Version | Glass Code | Repo | Latest Version
+---|---|---|---
+26.3 | 104 | [104.x.x](https://github.com/Orbinuity/GlassModLoader/tree/104.x.x) | [v104.0.0](https://github.com/Orbinuity/GlassModLoader/releases/tag/v104.0.0)
 
 ## License
 
