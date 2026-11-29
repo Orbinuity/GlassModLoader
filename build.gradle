@@ -1,0 +1,320 @@
+import org.gradle.internal.os.OperatingSystem
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = glassGroup
+version = glassVersion
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+sourceSets {
+    patcher {
+        java {
+            srcDirs = ['src/patcher/java']
+        }
+    }
+}
+
+tasks.named('compilePatcherJava', JavaCompile) {
+    options.release = 17
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        url = uri('https://piston-maven.moongarden.dev')
+    }
+    maven {
+        url = uri('https://libraries.minecraft.net/')
+    }
+}
+
+configurations {
+    bundle {
+        transitive = false
+        canBeConsumed = false
+    }
+    serverBundle {
+        transitive = false
+        canBeConsumed = false
+    }
+    mcDeps {
+        canBeConsumed = false
+    }
+    compileOnly.extendsFrom(bundle)
+}
+
+def stripClientSignatures = tasks.register('stripClientSignatures', Zip) {
+    archiveFileName = 'client-unsigned.jar'
+    destinationDirectory = layout.buildDirectory.dir('tmp')
+    from(configurations.bundle.elements.map { files ->
+        files.collect { zipTree(it.asFile) }
+    })
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/MANIFEST.MF'
+}
+
+dependencies {
+    bundle "net.minecraft:client:${minecraftVersion}"
+    serverBundle "net.minecraft:server:${minecraftVersion}"
+    mcDeps "net.minecraft:client:${minecraftVersion}"
+
+    compileOnly 'org.jspecify:jspecify:1.0.0'
+    runtimeOnly files(stripClientSignatures)
+}
+
+def os = OperatingSystem.current()
+def osClassifier = os.isLinux() ? 'natives-linux'
+        : os.isMacOsX() ? 'natives-macos'
+        : 'natives-windows'
+
+afterEvaluate {
+    configurations.mcDeps.resolvedConfiguration.firstLevelModuleDependencies.each { root ->
+        root.children.each { dep ->
+            def g = dep.moduleGroup
+            def n = dep.moduleName
+            def v = dep.moduleVersion
+
+            if (!n.contains('natives-')) {
+                dependencies.add('implementation', "${g}:${n}:${v}")
+
+                if (g == 'org.lwjgl' && !(n == 'lwjgl-vulkan' && osClassifier != 'natives-macos')) {
+                    dependencies.add('runtimeOnly', "${g}:${n}:${v}:${osClassifier}")
+                }
+            } else if (n.endsWith("-${osClassifier}")) {
+                def baseName = n.substring(0, n.length() - "-${osClassifier}".length())
+                dependencies.add('runtimeOnly', "${g}:${baseName}:${v}:${osClassifier}@jar")
+            }
+        }
+    }
+}
+
+application {
+    mainClass = "net.minecraft.client.main.Main"
+}
+
+def assetsDirFile = layout.projectDirectory.dir('assets').asFile
+def resolvedIndexMarker = layout.buildDirectory.file('tmp/assetIndexId.txt')
+
+def downloadAssets = tasks.register('downloadAssets') {
+    outputs.file(resolvedIndexMarker)
+
+    doLast {
+        def slurper = new JsonSlurper()
+        def mainManifestUrl = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
+        def mainManifest = slurper.parse(URI.create(mainManifestUrl).toURL())
+        def versionEntry = mainManifest.versions.find { it.id == minecraftVersion }
+        if (!versionEntry) {
+            throw new GradleException("Minecraft version '${minecraftVersion}' not found in Mojang manifest")
+        }
+
+        def versionJson = slurper.parse(URI.create(versionEntry.url).toURL())
+        def assetIndexId = versionJson.assetIndex.id
+        def assetIndexUrl = versionJson.assetIndex.url
+
+        def indexFile = new File(assetsDirFile, "indexes/${assetIndexId}.json")
+        if (!indexFile.exists()) {
+            indexFile.parentFile.mkdirs()
+            URI.create(assetIndexUrl).toURL().withInputStream { ins ->
+                Files.copy(ins, indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+
+        def objects = slurper.parse(indexFile).objects
+        def missing = objects.values().findAll { obj ->
+            def hash = obj.hash
+            def target = new File(assetsDirFile, "objects/${hash.substring(0, 2)}/${hash}")
+            !target.exists() || target.length() != obj.size
+        }.unique { it.hash }
+
+        if (!missing.isEmpty()) {
+            logger.lifecycle("Downloading ${missing.size()} missing Minecraft assets for index '${assetIndexId}'...")
+            def pool = Executors.newFixedThreadPool(16)
+            missing.each { obj ->
+                pool.submit({
+                    def hash = obj.hash
+                    def prefix = hash.substring(0, 2)
+                    def target = new File(assetsDirFile, "objects/${prefix}/${hash}")
+                    target.parentFile.mkdirs()
+                    def url = URI.create("https://resources.download.minecraft.net/${prefix}/${hash}").toURL()
+                    url.withInputStream { ins ->
+                        Files.copy(ins, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                } as Runnable)
+            }
+            pool.shutdown()
+            pool.awaitTermination(30, TimeUnit.MINUTES)
+            logger.lifecycle("Finished downloading Minecraft assets.")
+        }
+
+        def marker = resolvedIndexMarker.get().asFile
+        marker.parentFile.mkdirs()
+        marker.text = assetIndexId
+    }
+}
+
+tasks.named('run', JavaExec) {
+    dependsOn(downloadAssets)
+
+    argumentProviders.add({
+        [
+                '--accessToken', '0',
+                '--version', minecraftVersion,
+                '--gameDir', layout.projectDirectory.dir('run').asFile.absolutePath,
+                '--assetsDir', assetsDirFile.absolutePath,
+                '--assetIndex', resolvedIndexMarker.get().asFile.text.trim(),
+                '--username', 'Glass',
+                '--uuid', '00000000000000000000000000000000'
+        ]
+    } as CommandLineArgumentProvider)
+
+    jvmArgs = [
+            '--enable-native-access=ALL-UNNAMED',
+            '--sun-misc-unsafe-memory-access=allow',
+            '-XX:+ShowMessageBoxOnError',
+            '-XX:+HeapDumpOnOutOfMemoryError',
+            "-XX:ErrorFile=${layout.buildDirectory.file('hs_err_pid%p.log').get().asFile.absolutePath}"
+    ]
+}
+
+tasks.named('jar', Jar) {
+    zip64 = true
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    from('LICENSE', 'README.md')
+
+    manifest {
+        attributes(
+                'Implementation-Version': glassVersion,
+                'Created-By': 'Orbinuity',
+                'Main-Class': application.mainClass
+        )
+    }
+
+    from(configurations.bundle.elements.map { files ->
+        files.collect { it.asFile.isDirectory() ? it.asFile : zipTree(it.asFile) }
+    })
+
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+}
+
+// ============================================================================
+// Glass Distribution Export (Steps 1 & 2: Loader + Patches + Wrapper)
+// ============================================================================
+
+def glassExportDir = layout.buildDirectory.dir('glass-export')
+def glassGroupPath = glassGroup.replace('.', '/')
+
+def glassLoaderJar = tasks.register('glassLoaderJar', Jar) {
+    dependsOn tasks.named('classes')
+    archiveBaseName.set('glass-loader')
+    archiveVersion.set(glassVersion)
+    destinationDirectory.set(glassExportDir.map { it.dir("${glassGroupPath}/glass-loader/${glassVersion}") })
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    from('LICENSE', 'README.md')
+
+    from(sourceSets.main.output) {
+        exclude 'net/minecraft/**'
+        exclude 'com/mojang/**'
+    }
+}
+
+def glassWrapperJar = tasks.register('glassWrapperJar', Jar) {
+    dependsOn tasks.named('patcherClasses')
+    archiveBaseName.set('glass-wrapper')
+    archiveVersion.set(glassVersion)
+    destinationDirectory.set(glassExportDir.map { it.dir("${glassGroupPath}/glass-wrapper/${glassVersion}") })
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    from('LICENSE')
+    from(sourceSets.patcher.output)
+
+    manifest {
+        attributes(
+                'Implementation-Version': glassVersion,
+                'Created-By': 'Orbinuity',
+                'Main-Class': 'nl.orbinuity.glass.wrapper.Main'
+        )
+    }
+}
+
+def exportGlass = tasks.register('exportGlass', JavaExec) {
+    group = 'distribution'
+    description = 'Exports clean glass-loader, glass-wrapper, client/server patches, POMs, checksums, and versions.json.'
+    dependsOn tasks.named('compileJava'), tasks.named('patcherClasses'), glassLoaderJar, glassWrapperJar, configurations.bundle, configurations.serverBundle
+
+    classpath(sourceSets.patcher.runtimeClasspath)
+    mainClass.set('nl.orbinuity.glass.patcher.GlassBinPatch')
+
+    argumentProviders.add({
+        def compiledClasses = sourceSets.main.java.classesDirectory.get().asFile.absolutePath
+        def cleanClient = configurations.bundle.resolve().find { it.name.endsWith('.jar') }?.absolutePath ?: ''
+        def cleanServer = configurations.serverBundle.resolve().find { it.name.endsWith('.jar') }?.absolutePath ?: ''
+        def loaderJarFile = glassLoaderJar.get().archiveFile.get().asFile.absolutePath
+        def wrapperJarFile = glassWrapperJar.get().archiveFile.get().asFile.absolutePath
+        def outDir = glassExportDir.get().asFile.absolutePath
+
+        [
+                'export',
+                '--group', glassGroup,
+                '--version', glassVersion,
+                '--mc-version', minecraftVersion,
+                '--classes-dir', compiledClasses,
+                '--clean-client', cleanClient,
+                '--clean-server', cleanServer,
+                '--loader-jar', loaderJarFile,
+                '--wrapper-jar', wrapperJarFile,
+                '--export-dir', outDir
+        ]
+    } as CommandLineArgumentProvider)
+}
+
+tasks.register('testWrapperClient', JavaExec) {
+    group = 'distribution'
+    description = 'Tests launching Glass from a 100% clean vanilla client JAR + exported patches via glass-wrapper.'
+    dependsOn downloadAssets, exportGlass
+
+    mainClass.set('nl.orbinuity.glass.wrapper.Main')
+
+    doFirst {
+        def libsOnly = configurations.runtimeClasspath.filter { it.name != 'client-unsigned.jar' }
+        def cleanClient = configurations.bundle
+        def wrapperFile = glassWrapperJar.get().archiveFile.get().asFile
+        def loaderFile = glassLoaderJar.get().archiveFile.get().asFile
+        def clientPatchFile = glassExportDir.get().file("${glassGroupPath}/glass-patches/${glassVersion}/glass-patches-${glassVersion}-client.jar").asFile
+
+        setClasspath(files(wrapperFile, loaderFile, clientPatchFile, cleanClient, libsOnly))
+    }
+
+    argumentProviders.add({
+        [
+                '--accessToken', '0',
+                '--version', minecraftVersion,
+                '--gameDir', layout.projectDirectory.dir('run').asFile.absolutePath,
+                '--assetsDir', assetsDirFile.absolutePath,
+                '--assetIndex', resolvedIndexMarker.get().asFile.text.trim(),
+                '--username', 'Glass',
+                '--uuid', '00000000000000000000000000000000'
+        ]
+    } as CommandLineArgumentProvider)
+
+    jvmArgs = [
+            '--enable-native-access=ALL-UNNAMED',
+            '--sun-misc-unsafe-memory-access=allow',
+            '-XX:+ShowMessageBoxOnError',
+            '-XX:+HeapDumpOnOutOfMemoryError',
+            "-XX:ErrorFile=${layout.buildDirectory.file('hs_err_pid%p.log').get().asFile.absolutePath}"
+    ]
+}
