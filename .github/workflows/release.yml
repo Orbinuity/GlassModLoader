@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 env:
-  PROJECT_DIR: '104.x.x/glass'
+  PROJECT_DIR: '.'
 
 jobs:
   release:
