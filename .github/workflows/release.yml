@@ -1,0 +1,54 @@
+name: Release GlassModLoader
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  # Change to "104.x.x/glass" if your git repo root is GlassModLoader/ instead of glass/
+  PROJECT_DIR: '.'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'gradle'
+
+      - name: Export clean Glass artifacts
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          chmod +x gradlew
+          ./gradlew clean exportGlass
+
+      - name: Collect release files
+        run: |
+          mkdir -p release-assets
+          EXPORT="${{ env.PROJECT_DIR }}/build/glass-export"
+          cp "$EXPORT"/nl/orbinuity/glass/glass-loader/*/glass-loader-*.jar release-assets/
+          cp "$EXPORT"/nl/orbinuity/glass/glass-wrapper/*/glass-wrapper-*.jar release-assets/
+          cp "$EXPORT"/nl/orbinuity/glass/glass-patches/*/glass-patches-*-client.jar release-assets/
+          cp "$EXPORT"/nl/orbinuity/glass/glass-patches/*/glass-patches-*-server.jar release-assets/
+          cp "$EXPORT"/versions.json release-assets/
+          [ -f README.md ] && cp README.md release-assets/ || true
+          [ -f "${{ env.PROJECT_DIR }}/README.md" ] && cp "${{ env.PROJECT_DIR }}/README.md" release-assets/ || true
+          [ -f LICENSE ] && cp LICENSE release-assets/ || true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Glass ${{ github.ref_name }}
+          body_path: release-assets/README.md
+          files: release-assets/*
