@@ -1,6 +1,5 @@
 package nl.orbinuity.glass;
 
-import com.google.gson.Gson;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -19,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.Enumeration;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -49,7 +47,6 @@ import nl.orbinuity.glass.registry.GlassCreativeTabs;
 import org.jspecify.annotations.Nullable;
 
 public class GlassBootstrap {
-    private static final Gson GSON = new Gson();
     private static final Map<PackRepository, Set<File>> ATTACHED_JAR_FOLDERS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final String GLASS_PACK_PREFIX = "glass_";
     private static final List<String> SKIPPED_JAR_PREFIXES = List.of(
@@ -297,14 +294,6 @@ public class GlassBootstrap {
 
                         for (File jarFile : jars) {
                             try (JarFile jar = new JarFile(jarFile)) {
-                                List<String> manifestEntrypoints = readManifestEntrypoints(jar);
-                                if (manifestEntrypoints != null) {
-                                    for (String className : manifestEntrypoints) {
-                                        tryLoadAnnotated(className, jarLoader, annotationClass, result);
-                                    }
-                                    continue;
-                                }
-
                                 Enumeration<JarEntry> entries = jar.entries();
                                 while (entries.hasMoreElements()) {
                                     String name = entries.nextElement().getName();
@@ -335,32 +324,6 @@ public class GlassBootstrap {
             }
         }
         return true;
-    }
-
-    private static @Nullable List<String> readManifestEntrypoints(JarFile jar) {
-        JarEntry manifestEntry = jar.getJarEntry("glass.mod.json");
-        if (manifestEntry == null) {
-            return null;
-        }
-        try (InputStreamReader reader = new InputStreamReader(jar.getInputStream(manifestEntry), StandardCharsets.UTF_8)) {
-            ModManifest manifest = GSON.fromJson(reader, ModManifest.class);
-            if (manifest == null) return null;
-            List<String> classes = new ArrayList<>();
-            if (manifest.entrypoint != null && !manifest.entrypoint.isBlank()) {
-                classes.add(manifest.entrypoint.trim());
-            }
-            if (manifest.entrypoints != null) {
-                for (String ep : manifest.entrypoints) {
-                    if (ep != null && !ep.isBlank()) {
-                        classes.add(ep.trim());
-                    }
-                }
-            }
-            return classes.isEmpty() ? null : classes;
-        } catch (Exception e) {
-            Glass.LOGGER.warn("Failed to read glass.mod.json in {}", jar.getName(), e);
-            return null;
-        }
     }
 
     private static <A extends Annotation> void tryLoadAnnotated(
@@ -568,10 +531,5 @@ public class GlassBootstrap {
             return;
         }
         Glass.reloadMinecraft(jarFolder);
-    }
-
-    private static final class ModManifest {
-        @Nullable String entrypoint;
-        @Nullable List<String> entrypoints;
     }
 }
