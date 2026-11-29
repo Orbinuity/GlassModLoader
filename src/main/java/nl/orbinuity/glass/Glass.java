@@ -11,7 +11,7 @@ import org.slf4j.LoggerFactory;
 
 public class Glass {
     public static final Logger LOGGER = LoggerFactory.getLogger("Glass");
-    public static final String VERSION = "104.0.0";
+    public static final String VERSION = "104.1.0";
 
     public static void loadMods() {
         for (Registry<?> registry : BuiltInRegistries.REGISTRY) {
